@@ -32,6 +32,112 @@ jobs:
         uses: "shopify/cibuildgem/.github/actions/cibuildgem@main"
         with:
           step: "compile"
+  compile_musl:
+    timeout-minutes: 40
+    name: "Cross compile the gem for ${{ matrix.platform }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x86_64-linux-musl
+            runner: ubuntu-22.04
+          - platform: aarch64-linux-musl
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      RELEASE: "true"
+      RCD_IMAGE: ghcr.io/rake-compiler/rake-compiler-dock-image:1.12.0-mri-${{ matrix.platform }}
+    steps:
+      - name: "Checkout code"
+        uses: "actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd"
+      - name: "Build inside rake-compiler-dock"
+        run: |
+          docker run --rm \
+            -v "${PWD}:/work" -w /work \
+            -e RELEASE=true \
+            "${RCD_IMAGE}" \
+            bash -lc '
+              set -euo pipefail
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+                | sh -s -- -y --default-toolchain stable --profile minimal
+              source "$HOME/.cargo/env"
+              cargo install cargo-about --features cli --locked
+              bundle install
+              bundle exec rake native gem
+            '
+      - name: "Upload artifacts"
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage-Linux-${{ matrix.platform }}
+          path: pkg/rubydex-*-${{ matrix.platform }}.gem
+          if-no-files-found: error
+          retention-days: 1
+  test_musl:
+    timeout-minutes: 20
+    name: "Test ${{ matrix.platform }} on ruby ${{ matrix.ruby }}"
+    needs: compile_musl
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [x86_64-linux-musl, aarch64-linux-musl]
+        ruby: ["3.2", "3.3", "3.4", "4.0"]
+        include:
+          - platform: x86_64-linux-musl
+            runner: ubuntu-22.04
+          - platform: aarch64-linux-musl
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: "ruby:${{ matrix.ruby }}-alpine"
+    steps:
+      - name: "Install build deps"
+        run: |
+          apk add --no-cache \
+            bash build-base musl-dev linux-headers git curl tar gzip ca-certificates
+      - name: "Checkout code"
+        uses: "actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd"
+      - name: "Download compiled gem"
+        uses: actions/download-artifact@v5
+        with:
+          name: stage-Linux-${{ matrix.platform }}
+          path: pkg
+      - name: "Install and smoke-test the gem"
+        shell: bash
+        run: |
+          set -euo pipefail
+          gem install pkg/rubydex-*-${{ matrix.platform }}.gem
+          ruby -e 'require "rubydex"; puts Rubydex::Graph.new.class'
+          bundle install
+          bundle exec rake test
+  install_musl:
+    timeout-minutes: 10
+    name: "Verify ${{ matrix.platform }} gem installs cleanly on Alpine"
+    needs: test_musl
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x86_64-linux-musl
+            runner: ubuntu-22.04
+          - platform: aarch64-linux-musl
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: "ruby:4.0-alpine"
+    steps:
+      - name: "Install minimal deps"
+        run: apk add --no-cache bash ca-certificates
+      - name: "Download compiled gem"
+        uses: actions/download-artifact@v5
+        with:
+          name: stage-Linux-${{ matrix.platform }}
+          path: pkg
+      - name: "Install gem and require"
+        shell: bash
+        run: |
+          set -euo pipefail
+          gem install pkg/rubydex-*-${{ matrix.platform }}.gem
+          ruby -e 'require "rubydex"; puts Rubydex::VERSION'
   test:
     timeout-minutes: 20
     name: "Run the test suite"
@@ -79,7 +185,7 @@ jobs:
     timeout-minutes: 5
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     name: "Release all gems with RubyGems"
-    needs: install
+    needs: [install, install_musl]
     runs-on: "ubuntu-latest"
     steps:
       - name: "Setup Ruby"

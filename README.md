@@ -77,6 +77,18 @@ diagnostic.message
 diagnostic.location
 ```
 
+## Supported platforms
+
+Rubydex ships precompiled native gems for:
+
+- `x86_64-linux` (glibc), `aarch64-linux` (glibc)
+- `x86_64-linux-musl`, `aarch64-linux-musl` (Alpine / musl libc)
+- `x86_64-darwin`, `arm64-darwin`
+- `x64-mingw-ucrt`
+
+Other platforms fall back to a source build, which requires the Rust toolchain
+(`cargo`) at install time.
+
 ## MCP Server (Experimental)
 
 Rubydex can run as an MCP (Model Context Protocol) server, enabling AI assistants
